@@ -450,12 +450,14 @@ def run_processing(
             raise QueueConflict(f"Lost the job lease during processing: {heartbeat.error}")
         queue.complete(job)
     except Exception as error:
-        permanent = isinstance(error, PermanentProcessingError)
-        _log(f"processing job {job.id} failed ({'permanent' if permanent else 'will retry'}): {error}")
         try:
-            queue.fail(job, str(error), transient=not permanent)
+            retry_at = queue.fail(
+                job, str(error), transient=not isinstance(error, PermanentProcessingError),
+            )
+            outcome = "will retry" if retry_at is not None else "permanent"
         except QueueConflict:
-            pass
+            outcome = "lease lost"
+        _log(f"processing job {job.id} failed ({outcome}): {error}")
         return False
     if summaries_enabled():
         # Queued straight away, so the app keeps polling until the summary and

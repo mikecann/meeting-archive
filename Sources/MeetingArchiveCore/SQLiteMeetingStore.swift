@@ -276,22 +276,24 @@ public final class SQLiteMeetingStore: @unchecked Sendable {
     @discardableResult
     public func releaseLeasedJobs(now: Date) throws -> Int {
         try withLock {
-            let statement = try prepareUnlocked("SELECT record FROM archive_jobs WHERE status = 'leased'")
-            defer { sqlite3_finalize(statement) }
-            var jobs: [ArchiveJob] = []
-            while true {
-                let result = sqlite3_step(statement)
-                if result == SQLITE_DONE { break }
-                guard result == SQLITE_ROW else { throw lastErrorUnlocked() }
-                jobs.append(try ModelCodec.decoder.decode(ArchiveJob.self, from: data(from: statement, column: 0)))
+            try transactionUnlocked {
+                let statement = try prepareUnlocked("SELECT record FROM archive_jobs WHERE status = 'leased'")
+                defer { sqlite3_finalize(statement) }
+                var jobs: [ArchiveJob] = []
+                while true {
+                    let result = sqlite3_step(statement)
+                    if result == SQLITE_DONE { break }
+                    guard result == SQLITE_ROW else { throw lastErrorUnlocked() }
+                    jobs.append(try ModelCodec.decoder.decode(ArchiveJob.self, from: data(from: statement, column: 0)))
+                }
+                for var job in jobs {
+                    job.status = .queued
+                    job.availableAt = now
+                    job.leaseUntil = nil
+                    try updateJobUnlocked(job)
+                }
+                return jobs.count
             }
-            for var job in jobs {
-                job.status = .queued
-                job.availableAt = now
-                job.leaseUntil = nil
-                try updateJobUnlocked(job)
-            }
-            return jobs.count
         }
     }
 

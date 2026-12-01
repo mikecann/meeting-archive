@@ -771,6 +771,24 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(status["state"], "permanent_failure")
             self.assertEqual(status["last_error"], "unsupported codec")
 
+    def test_service_log_says_permanent_once_retries_run_out(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Path(temporary) / "worker.sqlite3"
+            queue = JobQueue(database)
+            job_id = queue.enqueue(str(uuid.uuid4()), 1, "a" * 64, temporary)
+            with closing_connection(lambda: sqlite3.connect(database)) as connection:
+                connection.execute("UPDATE jobs SET attempts=7 WHERE id=?", (job_id,))
+
+            def processor(_archive, _job):
+                raise RuntimeError("ffmpeg is missing")
+
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                run_once(database, processor=processor, publisher=lambda *_: None)
+
+            self.assertEqual(JobQueue(database).status()["jobs"][0]["state"], "permanent_failure")
+            self.assertIn(f"processing job {job_id} failed (permanent)", stderr.getvalue())
+
     def test_service_logs_a_failed_processing_job(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             database = Path(temporary) / "worker.sqlite3"
