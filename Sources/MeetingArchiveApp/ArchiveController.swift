@@ -235,6 +235,11 @@ final class ArchiveController: ObservableObject {
         // views without polling devices, recording, uploading, or recovering.
         guard startServices else { return }
         Self.running = self
+        // This copy holds the instance lock, so any upload lease is left over
+        // from a quit or crash mid-upload. Free it rather than wait 4 hours.
+        if let released = try? store?.releaseLeasedJobs(now: Date()), released > 0 {
+            Log.transfer.notice("Retrying \(released, privacy: .public) upload(s) cut off when the app last quit")
+        }
         monitor = MicActivityMonitor(ignoredBundleIDs: { [weak self] in
             self?.settings.ignoredBundleIDs ?? MicAppResolver.defaultIgnoredBundleIDs
         })

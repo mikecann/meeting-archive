@@ -269,6 +269,32 @@ public final class SQLiteMeetingStore: @unchecked Sendable {
         }
     }
 
+    /// Frees uploads that a previous run of the app had claimed. Only one copy
+    /// of the app runs at a time (InstanceLock), so at launch any lease was
+    /// left by a quit or crash mid-upload; without this the job waited out
+    /// the whole lease (over 4 hours) before going again.
+    @discardableResult
+    public func releaseLeasedJobs(now: Date) throws -> Int {
+        try withLock {
+            let statement = try prepareUnlocked("SELECT record FROM archive_jobs WHERE status = 'leased'")
+            defer { sqlite3_finalize(statement) }
+            var jobs: [ArchiveJob] = []
+            while true {
+                let result = sqlite3_step(statement)
+                if result == SQLITE_DONE { break }
+                guard result == SQLITE_ROW else { throw lastErrorUnlocked() }
+                jobs.append(try ModelCodec.decoder.decode(ArchiveJob.self, from: data(from: statement, column: 0)))
+            }
+            for var job in jobs {
+                job.status = .queued
+                job.availableAt = now
+                job.leaseUntil = nil
+                try updateJobUnlocked(job)
+            }
+            return jobs.count
+        }
+    }
+
     /// Clears retry backoff after a wake or network change, so a job does not
     /// sit out an hour-long delay once Bruce is reachable again.
     @discardableResult
