@@ -24,6 +24,7 @@ import math
 import os
 import re
 import sys
+import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -116,7 +117,8 @@ OUTPUT_SCHEMA: dict[str, Any] = {
 
 
 def _log(message: str) -> None:
-    print(f"meeting-archive-service: {message}", file=sys.stderr, flush=True)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    print(f"{stamp} meeting-archive-service: {message}", file=sys.stderr, flush=True)
 
 
 def naming_disabled_reason(environment: Mapping[str, str] | None = None) -> str | None:

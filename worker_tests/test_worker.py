@@ -500,6 +500,44 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(status["phase"], "retry_wait")
             self.assertEqual(status["last_error"], "Notion offline")
 
+    def test_publication_failure_is_written_to_the_service_log(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Path(temporary) / "worker.sqlite3"
+            JobQueue(database)
+            publications = PublicationQueue(database, clock=lambda: 100.0)
+            publications.refresh(7, temporary)
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                publications.run_one(
+                    lambda _archive: (_ for _ in ()).throw(RuntimeError("Notion offline")),
+                )
+            self.assertIn("publication for job 7 failed", stderr.getvalue())
+            self.assertIn("Notion offline", stderr.getvalue())
+
+    def test_publication_backoff_restarts_after_a_successful_publish(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Path(temporary) / "worker.sqlite3"
+            JobQueue(database)
+            now = [100.0]
+            publications = PublicationQueue(database, clock=lambda: now[0])
+            # Each rename, summary or speaker change republishes the page.
+            for _ in range(6):
+                publications.refresh(7, temporary)
+                self.assertTrue(publications.run_one(lambda _archive: None))
+            publications.refresh(7, temporary)
+            with redirect_stderr(io.StringIO()):
+                self.assertFalse(
+                    publications.run_one(
+                        lambda _archive: (_ for _ in ()).throw(RuntimeError("Notion offline")),
+                    ),
+                )
+            job = publications.status()["jobs"][0]
+            self.assertEqual(
+                job["available_at"] - now[0],
+                60,
+                "one Notion blip after earlier successful publishes should retry in a minute, not an hour",
+            )
+
     @unittest.skipIf(os.name == "nt", "flock assertion is exercised on Bruce/macOS")
     def test_service_process_lock_rejects_a_second_instance(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -732,6 +770,45 @@ class QueueTests(unittest.TestCase):
             status = JobQueue(database).status()["jobs"][0]
             self.assertEqual(status["state"], "permanent_failure")
             self.assertEqual(status["last_error"], "unsupported codec")
+
+    def test_service_log_says_permanent_once_retries_run_out(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Path(temporary) / "worker.sqlite3"
+            queue = JobQueue(database)
+            job_id = queue.enqueue(str(uuid.uuid4()), 1, "a" * 64, temporary)
+            with closing_connection(lambda: sqlite3.connect(database)) as connection:
+                connection.execute("UPDATE jobs SET attempts=7 WHERE id=?", (job_id,))
+
+            def processor(_archive, _job):
+                raise RuntimeError("ffmpeg is missing")
+
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                run_once(database, processor=processor, publisher=lambda *_: None)
+
+            self.assertEqual(JobQueue(database).status()["jobs"][0]["state"], "permanent_failure")
+            self.assertIn(f"processing job {job_id} failed (permanent)", stderr.getvalue())
+
+    def test_service_logs_a_failed_processing_job(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Path(temporary) / "worker.sqlite3"
+            queue = JobQueue(database)
+            job_id = queue.enqueue(str(uuid.uuid4()), 1, "a" * 64, temporary)
+
+            def processor(_archive, _job):
+                raise RuntimeError("ffmpeg is missing")
+
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                run_once(database, processor=processor, publisher=lambda *_: None)
+
+            self.assertIn(f"processing job {job_id} failed", stderr.getvalue())
+            self.assertIn("ffmpeg is missing", stderr.getvalue())
+            self.assertRegex(
+                stderr.getvalue(),
+                r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4} meeting-archive-service: ",
+                "service log lines carry the time they were written",
+            )
 
 
 class ProcessingTests(unittest.TestCase):

@@ -194,7 +194,9 @@ class PublicationQueue:
         try:
             publisher(Path(row[1]))
         except Exception as error:
+            # attempts counts failures since the last successful publish.
             delay = min(3600, 60 * (2 ** min(6, row[2])))
+            _log(f"publication for job {row[0]} failed, retrying in {delay:.0f}s: {error}")
             with closing_connection(lambda: sqlite3.connect(self.database, timeout=30)) as connection:
                 connection.execute(
                     "UPDATE publication_jobs SET state='retry_wait', available_at=?, last_error=?, "
@@ -208,7 +210,7 @@ class PublicationQueue:
                 "UPDATE publication_jobs SET "
                 "state=CASE WHEN refresh_requested=1 THEN 'ready' ELSE 'succeeded' END, "
                 "available_at=CASE WHEN refresh_requested=1 THEN ? ELSE available_at END, "
-                "last_error=NULL, refresh_requested=0, "
+                "last_error=NULL, refresh_requested=0, attempts=0, "
                 "lease_owner=NULL, lease_expires_at=NULL "
                 "WHERE processing_job_id=? AND state='publishing' AND lease_owner=?",
                 (self.clock(), row[0], owner),
@@ -217,7 +219,8 @@ class PublicationQueue:
 
 
 def _log(message: str) -> None:
-    print(f"meeting-archive-service: {message}", file=sys.stderr, flush=True)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    print(f"{stamp} meeting-archive-service: {message}", file=sys.stderr, flush=True)
 
 
 def _exit_when_orphaned(parent_pid: int, *, interval: float = 2.0, getppid=os.getppid, exit=None) -> None:
@@ -448,9 +451,13 @@ def run_processing(
         queue.complete(job)
     except Exception as error:
         try:
-            queue.fail(job, str(error), transient=not isinstance(error, PermanentProcessingError))
+            retry_at = queue.fail(
+                job, str(error), transient=not isinstance(error, PermanentProcessingError),
+            )
+            outcome = "will retry" if retry_at is not None else "permanent"
         except QueueConflict:
-            pass
+            outcome = "lease lost"
+        _log(f"processing job {job.id} failed ({outcome}): {error}")
         return False
     if summaries_enabled():
         # Queued straight away, so the app keeps polling until the summary and

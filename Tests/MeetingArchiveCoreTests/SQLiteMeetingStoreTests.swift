@@ -65,6 +65,31 @@ final class SQLiteMeetingStoreTests: XCTestCase {
         )
     }
 
+    func testLeaseLeftByAnAppThatQuitMidUploadIsReleasedAtLaunch() throws {
+        let databaseURL = temporaryDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: databaseURL.deletingLastPathComponent()) }
+        let record = meetingRecord().resolvingAcceptance(.accept(trigger: .keepButton), at: Date())
+        let job = ArchiveJob(meetingID: record.id, manifestRevision: 1, createdAt: Date(timeIntervalSince1970: 1_800_000_000))
+        let claimedAt = Date(timeIntervalSince1970: 1_800_000_001)
+        do {
+            let running = try SQLiteMeetingStore(url: databaseURL)
+            try running.insertAcceptedMeeting(record, job: job)
+            // The app's upload lease, then the app quits before finishing.
+            XCTAssertNotNil(try running.claimNextJob(now: claimedAt, leaseDuration: 15_000))
+        }
+
+        let relaunched = try SQLiteMeetingStore(url: databaseURL)
+        let relaunchedAt = claimedAt.addingTimeInterval(60)
+        XCTAssertEqual(try relaunched.releaseLeasedJobs(now: relaunchedAt), 1)
+        XCTAssertEqual(
+            try relaunched.claimNextJob(now: relaunchedAt, leaseDuration: 15_000)?.id,
+            job.id,
+            "an upload cut off by a quit should go again after relaunch, not wait out its 4 h lease"
+        )
+        XCTAssertEqual(try relaunched.releaseLeasedJobs(now: relaunchedAt.addingTimeInterval(1)), 1)
+        XCTAssertEqual(try relaunched.fetchJob(id: job.id)?.attemptCount, 2)
+    }
+
     func testExistingPendingMeetingAcceptsAndEnqueuesIdempotentlyInOneTransaction() throws {
         let databaseURL = temporaryDatabaseURL()
         defer { try? FileManager.default.removeItem(at: databaseURL.deletingLastPathComponent()) }

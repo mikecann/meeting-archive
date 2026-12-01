@@ -160,7 +160,8 @@ def _record_error(
 ) -> None:
     message = f"{type(error).__name__}: {error}"[:1000]
     print(
-        f"meeting-archive-service: speaker refresh {meeting_id} v{revision} failed: {message}",
+        f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} meeting-archive-service: "
+        f"speaker refresh {meeting_id} v{revision} failed: {message}",
         file=sys.stderr,
         flush=True,
     )

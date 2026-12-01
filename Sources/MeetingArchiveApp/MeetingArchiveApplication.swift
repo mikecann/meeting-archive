@@ -119,6 +119,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         terminateSignal = source
     }
 
+    /// A menu bar app has no last window to close. When macOS tore down the
+    /// menu bar icon's window (a full-screen space change, a display change),
+    /// the app quit itself a few times a day, splitting any call it was
+    /// recording; KeepAlive brought it back, which hid it.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        Log.controller.notice("Last window closed; staying open")
+        return false
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // It once quit without a trace, so say who asked. A quit Apple Event
         // (osascript, logout, shutdown) carries the sender's process ID.
